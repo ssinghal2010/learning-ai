@@ -344,6 +344,57 @@ Grows as we go. Seeded with the terms already used above.
 | **Tenant scoping** | Ensuring one customer's data can never reach another's answer. In AI systems this must hold on the retrieval path too, which is a new surface. |
 | **HNSW / IVFFlat** | Two index types for approximate nearest-neighbour search. Different build-time / query-time / recall trade-offs. Covered in L4. |
 | **Prompt injection** | Text inside retrieved or ingested content that the model treats as instructions rather than data. Covered in L11. |
+| **AWS Bedrock** | Fully managed service providing access to foundation models (Claude, Llama, etc.) via API. Alternative to direct provider APIs; handles infrastructure, scaling, provisioning. Sits between direct API calls and the Claude Platform. |
+| **Model provider abstraction** | foxhole's pattern: one gateway interface for multiple model providers (Anthropic direct, AWS Bedrock, Google Gemini, OpenAI). Decouples business logic from provider choice and switching cost. |
+
+---
+
+## 7b. Provider strategy: Direct vs Bedrock vs Claude Platform
+
+*(Added context for open question in roadmap §6 and knowledge PRD §8)*
+
+This is one of the three locked/open decisions that shapes the whole system architecture. Not its own layer, but lives at Layer 1 (model as stateless function) and Layer 11 (security and multi-tenancy).
+
+### AWS Bedrock — what it is and what it solves
+
+**Bedrock is a managed wrapper around foundation models.** Instead of calling Anthropic's API directly, you call AWS's unified interface, which authenticates against your AWS account, meters usage through AWS cost controls, and manages the underlying model infrastructure.
+
+**Problems it solves:**
+
+1. **Unified cost and billing** — All model usage (Claude, Llama, other foundation models) goes through AWS's cost allocation tags, budget controls, and linked accounts. Simpler than managing 5 separate provider dashboards.
+2. **Compliance and data residency** — For customers with strict data-residency requirements (finance, healthcare), Bedrock runs inside their VPC or region. Direct Anthropic APIs are always multi-tenant cloud.
+3. **Batch inference and asynchronous models** — Bedrock Batch API offers discounts (50% cheaper) for non-real-time work. Direct Anthropic APIs have no batch tier.
+4. **Existing AWS relationships** — Organizations already using AWS (RDS, S3, Athena) can consolidate under one provider and one procurement contract.
+5. **Token-level usage metrics** — AWS Bedrock gives finer-grained metrics for input/output tokens, which feeds cost attribution (L10) cleanly.
+
+### Problems it creates
+
+1. **One more API abstraction** — Bedrock wraps the underlying model API, adding ~100-200ms latency per call and an extra dependency.
+2. **Feature lag** — Bedrock supports Claude, but new Claude features (like extended thinking, computer use) often appear on Anthropic's direct API first; Bedrock follows weeks or months later.
+3. **Cost overhead** — Bedrock's per-token price is slightly higher than direct Anthropic, and on high volume (thousands of QPS) the difference compounds.
+4. **Rate limits are AWS limits** — Bedrock has stricter rate limits per region and per model than Anthropic's direct API. Scaling requires pre-provisioning capacity.
+
+### Koraa's decision framework
+
+*(Unpacked once Layer 1 and Layer 11 are filled)*
+
+- **If tenant data must never leave a VPC**: Bedrock.
+- **If cost efficiency at scale (>50k requests/day) is paramount**: Direct Anthropic, unless Batch Inference (Bedrock-only) makes sense.
+- **If operational simplicity and no multi-provider headache**: Claude Platform (Anthropic's enterprise wrapper).
+- **If we expect to swap Claude for Llama based on customer demand**: Bedrock's multi-model abstraction; with direct Anthropic you're locked in.
+
+The handbook's **Layer 11** will go deep on the multi-tenancy, audit, and data-isolation implications of each choice. For now: **foxhole currently supports all three**, and the choice per customer is a roadmap §6 / knowledge PRD §8 decision.
+
+### Integration points for Bedrock in Koraa's stack
+
+Where Bedrock would change architecture (if we choose it):
+
+1. **foxhole/gateway** — Today foxhole is provider-agnostic. For Bedrock, it would need AWS SDK integration, IAM role passing (for BYOK-like per-tenant AWS credentials or cross-account roles), and region routing logic.
+2. **Cost attribution (L10)** — AWS cost tags flow directly into Koraa's cost/usage analytics (already linked). Direct Anthropic requires manual reconciliation.
+3. **Observability (L10)** — Bedrock metrics go to CloudWatch; foxhole's Langfuse spans remain separate. Observability L10 must unify both.
+4. **Batch inference for off-peak knowledge extraction** — Bedrock Batch could run our chunking/embedding preprocessing (L12) at 50% cost, but requires async scheduling integration with our workflow engine.
+5. **VPC and network isolation (L11)** — Bedrock inside a VPC eliminates egress to the public internet; a compliance win for some customers, and a latency win for others.
+6. **Multi-model evaluation (L9)** — If we evaluate Claude vs Llama vs other models, Bedrock's unified interface makes A/B testing easier.
 
 ---
 
